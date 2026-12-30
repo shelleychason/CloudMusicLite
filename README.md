@@ -1,5 +1,7 @@
 # 轻听 · CloudMusicLite
 
+**[下载最新版轻听（Windows x64 · EXE）](https://github.com/shelleychason/CloudMusicLite/releases/latest/download/CloudMusicLite.exe)**
+
 轻听是一个 Windows x64 桌面播放器，通过 WebView2 打开网易云音乐网页版。轻听会记住窗口大小，播放时点击工具栏的「首页」可以继续听歌。
 
 关闭窗口时选择「隐藏到托盘」即可后台播放。单击或右键点击托盘图标，可以播放、暂停、切换上一首和下一首。双击图标可恢复窗口。
