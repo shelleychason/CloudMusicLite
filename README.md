@@ -26,6 +26,19 @@
 .\build.ps1 -PackagePath .\Microsoft.Web.WebView2.1.0.3650.58.nupkg
 ```
 
+## 发布新版本
+
+在要发布的提交上创建版本标签并推送到 GitHub。以 `V1.2.0` 为例：
+
+```powershell
+git tag V1.2.0
+git push origin V1.2.0
+```
+
+标签格式为 `V主版本.次版本.修订号`，也支持小写 `v`。GitHub Actions 会在 Windows 上编译并检查单文件程序，然后创建正式 Release，上传 `CloudMusicLite.exe` 并标记为 Latest。页首的下载链接会自动指向该版本。
+
+在 [Build and release](https://github.com/shelleychason/CloudMusicLite/actions/workflows/release.yml) 页面点击 **Run workflow** 可单独验证构建。手动运行只执行构建和检查。
+
 ## 第三方组件
 
 轻听使用 Microsoft.Web.WebView2 1.0.3650.58。该组件的许可证和第三方声明保存在 [third-party/WebView2](third-party/WebView2/) 中，也随构建嵌入 EXE。

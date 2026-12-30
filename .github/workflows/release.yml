@@ -1,0 +1,48 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - '[Vv][0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and verify the Windows x64 executable
+        shell: pwsh
+        run: |
+          ./build.ps1
+          $exe = Get-Item ./dist/CloudMusicLite.exe
+          $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe.FullName))
+          $resources = $assembly.GetManifestResourceNames()
+          foreach ($file in 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll', 'CloudMusicLite.ico') {
+            if ($file -notin $resources) { throw "Missing embedded resource: $file" }
+          }
+          Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256
+
+      - name: Publish the tagged build
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $file = 'dist/CloudMusicLite.exe'
+          $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+          $notes = "下载 CloudMusicLite.exe 即可运行。更新前请先从系统托盘退出轻听。`n`nSHA-256 ``$hash``"
+          gh release create $tag $file --verify-tag --latest --generate-notes --title "轻听 $tag · Windows x64" --notes $notes
