@@ -2,7 +2,6 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.VisualBasic.ApplicationServices;
 using Microsoft.Win32;
@@ -43,10 +42,11 @@ internal sealed class PlayerWindow : Form
     private readonly WebView2 view = new WebView2();
     private readonly ToolStripButton back = new ToolStripButton("后退");
     private readonly ToolStripButton reload = new ToolStripButton("刷新");
-    private readonly ToolStripButton compact = new ToolStripButton("单曲播放器");
     private readonly ToolStripLabel status = new ToolStripLabel();
     private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
     private readonly NotifyIcon tray = new NotifyIcon();
+    private readonly Timer trayClick = new Timer { Interval = SystemInformation.DoubleClickTime };
+    private Point trayClickPosition;
     private readonly Timer playbackDelay = new Timer { Interval = 10000 };
     private bool initializing;
     private bool exitFromTray;
@@ -64,7 +64,22 @@ internal sealed class PlayerWindow : Form
         tray.Icon = Icon;
         tray.Text = "轻听 · 网易云音乐";
         tray.ContextMenuStrip = trayMenu;
-        tray.DoubleClick += delegate { RestorePlayer(); };
+        tray.MouseClick += TrayMouseClick;
+        tray.MouseDoubleClick += TrayMouseDoubleClick;
+        trayClick.Tick += delegate
+        {
+            trayClick.Stop();
+            trayMenu.Show(trayClickPosition, ToolStripDropDownDirection.AboveLeft);
+        };
+        var previous = trayMenu.Items.Add("上一首", null, delegate { ControlPlayback("prev"); });
+        var toggle = trayMenu.Items.Add("播放 / 暂停", null, delegate { ControlPlayback("toggle"); });
+        var next = trayMenu.Items.Add("下一首", null, delegate { ControlPlayback("next"); });
+        trayMenu.Opening += delegate
+        {
+            trayClick.Stop();
+            previous.Enabled = toggle.Enabled = next.Enabled = IsMusicPage();
+        };
+        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("打开轻听", null, delegate { RestorePlayer(); });
         trayMenu.Items.Add("退出", null, delegate { exitFromTray = true; Close(); });
         StartPosition = FormStartPosition.CenterScreen;
@@ -74,18 +89,10 @@ internal sealed class PlayerWindow : Form
 
         var bar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         var home = new ToolStripButton("首页");
-        compact.Enabled = false;
-        compact.ToolTipText = "打开单曲详情页后，切换到网易云官方嵌入播放器";
-        compact.Click += delegate
-        {
-            string id = CurrentSongId();
-            if (id != null)
-                view.CoreWebView2.Navigate("https://music.163.com/outchain/player?type=2&id=" + id + "&auto=0&height=66");
-        };
-        bar.Items.AddRange(new ToolStripItem[] { back, home, reload, compact, new ToolStripSeparator(), status });
+        bar.Items.AddRange(new ToolStripItem[] { back, home, reload, new ToolStripSeparator(), status });
         back.Enabled = false;
         back.Click += delegate { if (view.CanGoBack) view.GoBack(); };
-        home.Click += delegate { if (view.CoreWebView2 != null) view.CoreWebView2.Navigate(HomeUrl); };
+        home.Click += GoHome;
         reload.Click += delegate { if (view.CoreWebView2 == null) OpenPlayer(); else view.Reload(); };
         view.Dock = DockStyle.Fill;
         Controls.Add(view);
@@ -204,6 +211,7 @@ internal sealed class PlayerWindow : Form
     {
         if (disposing)
         {
+            trayClick.Dispose();
             playbackDelay.Dispose();
             tray.Dispose();
             trayMenu.Dispose();
@@ -211,16 +219,72 @@ internal sealed class PlayerWindow : Form
         base.Dispose(disposing);
     }
 
-    private string CurrentSongId()
+    private void TrayMouseClick(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        // Wait for a possible double-click before showing the playback menu.
+        trayClickPosition = Cursor.Position;
+        trayClick.Start();
+    }
+
+    private void TrayMouseDoubleClick(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        trayClick.Stop();
+        trayMenu.Close();
+        RestorePlayer();
+    }
+
+    private bool IsMusicPage()
     {
         Uri page;
-        if (view.CoreWebView2 == null || !Uri.TryCreate(view.CoreWebView2.Source, UriKind.Absolute, out page)
-            || page.Host != "music.163.com") return null;
-        string route = page.Fragment.StartsWith("#/") ? page.Fragment.Substring(1) : page.PathAndQuery;
-        int query = route.IndexOf('?');
-        if (query < 0 || route.Substring(0, query).TrimEnd('/') != "/song") return null;
-        var match = Regex.Match(route.Substring(query + 1), @"(?:^|&)id=([0-9]+)(?:&|$)");
-        return match.Success ? match.Groups[1].Value : null;
+        return view.CoreWebView2 != null && Uri.TryCreate(view.CoreWebView2.Source, UriKind.Absolute, out page)
+            && page.Scheme == Uri.UriSchemeHttps && page.Host == "music.163.com";
+    }
+
+    private async void ControlPlayback(string action)
+    {
+        if (!IsMusicPage()) return;
+        const string buttons = "#g_player .btns ";
+        string selector = action == "toggle"
+            ? buttons + "[data-action=play], " + buttons + "[data-action=pause]"
+            : buttons + "[data-action=" + action + "]";
+        try
+        {
+            // Forward the tray gesture to this player only, including when the window is hidden.
+            string expression = "document.querySelector('" + selector + "')?.click()";
+            await view.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
+                "{\"expression\":\"" + expression + "\",\"userGesture\":true}");
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed && !Disposing) status.Text = "播放控制失败 · " + ex.Message;
+        }
+    }
+
+    private async void GoHome(object sender, EventArgs e)
+    {
+        var core = view.CoreWebView2;
+        if (core == null) return;
+        try
+        {
+            if (IsMusicPage())
+            {
+                string source = core.Source;
+                // Keep the top-level player alive by routing only the content frame.
+                string routed = await core.ExecuteScriptAsync(@"(() => {
+                    if (!document.querySelector('#g_iframe')) return false;
+                    location.hash = '/discover';
+                    return true;
+                })()");
+                if (routed == "true" || IsDisposed || Disposing || core.Source != source) return;
+            }
+            core.Navigate(HomeUrl);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed && !Disposing) status.Text = "打开首页失败 · " + ex.Message;
+        }
     }
 
     private async void OpenPlayer()
@@ -255,7 +319,6 @@ internal sealed class PlayerWindow : Form
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.HistoryChanged += delegate { back.Enabled = core.CanGoBack; };
-            core.SourceChanged += delegate { compact.Enabled = CurrentSongId() != null; };
             core.NavigationStarting += delegate
             {
                 playbackDelay.Stop();
